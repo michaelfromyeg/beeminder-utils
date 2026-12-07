@@ -4,3 +4,5 @@ __pycache__/
 .python-version
 .venv/
 .pytest_cache/
+# per-machine Claude Code settings; can hold tokens in allowed commands
+.claude/settings.local.json
