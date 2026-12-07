@@ -31,6 +31,8 @@ Three entry points, each a standalone `uv run` script with inline PEP 723 metada
 - `vacation.py` — schedules a flat (rate 0) break across every configured goal by rewriting `roadall`. Dispatch-only, dry-run by default.
 - `mcp_server.py` — FastMCP server exposing list/get goals, datapoints, and ratchet as tools. Configured in `.mcp.json` via `uv run`.
 
+Because GitHub's schedules are unreliable, the time-sensitive runs are also dispatched from Michael's always-on `claude` VM via its user crontab (clock is America/Los_Angeles): `habits` at 23:55, so the day's final count lands, and `autoratchet` at 00:10 (a dispatch sets `FORCE=1`, bypassing the hour-0 gate). Log: `~/.local/state/beeminder/dispatch.log` on that VM. The GitHub schedules stay as a fallback; both scripts are idempotent, so double runs are harmless.
+
 `.github/workflows/keepalive.yml` has no script: GitHub disables a repo's scheduled workflows after 60 days with no pushes and never re-enables them, so it runs twice a month to push an empty commit when the repo has been quiet for 45+ days and to re-enable anything already disabled. Without it the schedules silently stop (this is how `habits` went dark for 9 days in Aug 2026).
 
 Each script reimplements its own Beeminder `api()` helper and (for the two workflow scripts) an identical `request_with_retry` (3 retries with exponential backoff on 5xx/429/connection errors). This duplication is intentional — keeping each script self-contained so `uv run <file>.py` works with zero project setup. If you change retry or API-call behavior, update all copies.
