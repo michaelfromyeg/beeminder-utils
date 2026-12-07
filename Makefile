@@ -17,7 +17,7 @@ format:
 test:
 	uv run --with pytest --with mcp pytest -v
 
-typecheck:
+typecheck: setup
 	uvx ty check --python .venv
 
 check: lint typecheck
