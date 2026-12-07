@@ -2,7 +2,7 @@ from unittest.mock import call, patch
 
 import pytest
 
-from habits import count_complete, fetch_rows_due, main
+from habits import count_complete, fetch_rows_due, main, previous_day
 
 
 def row(status):
@@ -61,41 +61,80 @@ def test_fetch_rows_due_follows_pagination(mock_query):
     )
 
 
-@patch("habits.beeminder_post_datapoint")
-@patch("habits.notion_query")
-@patch("habits.current_day")
-def test_main_posts_the_completed_count(mock_day, mock_query, mock_post, monkeypatch):
+def notion_rows_by_day(rows_by_day):
+    """A notion_query stand-in that answers each Due-date query from a dict."""
+
+    def query(database_id, token, body):
+        day = body["filter"]["date"]["equals"]
+        return {"results": rows_by_day.get(day, []), "has_more": False}
+
+    return query
+
+
+def set_env(monkeypatch):
     monkeypatch.setenv("NOTION_TOKEN", "ntok")
     monkeypatch.setenv("NOTION_DATABASE_ID", "db123")
     monkeypatch.setenv("BEEMINDER_AUTH_TOKEN", "btok")
     monkeypatch.setenv("BEEMINDER_USERNAME", "user")
-    mock_day.return_value = "2026-08-23"
-    mock_query.return_value = {
-        "results": [row("Complete"), row("Complete"), row("To-do"), row("Skipped")],
-        "has_more": False,
-    }
 
-    main()
 
-    assert mock_post.call_args_list == [call("user", "habits", "btok", 2, "2026-08-23")]
+def test_previous_day_crosses_a_month_boundary():
+    assert previous_day("2026-12-01") == "2026-11-30"
 
 
 @patch("habits.beeminder_post_datapoint")
 @patch("habits.notion_query")
 @patch("habits.current_day")
-def test_main_refuses_to_post_when_no_rows_are_due(
+def test_main_posts_yesterday_and_today(mock_day, mock_query, mock_post, monkeypatch):
+    # yesterday is re-posted every run so evening completions reach Beeminder even
+    # when GitHub skipped every run after mid-afternoon
+    set_env(monkeypatch)
+    mock_day.return_value = "2026-08-23"
+    mock_query.side_effect = notion_rows_by_day(
+        {
+            "2026-08-22": [row("Complete"), row("Complete"), row("Complete")],
+            "2026-08-23": [row("Complete"), row("To-do"), row("Skipped")],
+        }
+    )
+
+    main()
+
+    assert mock_post.call_args_list == [
+        call("user", "habits", "btok", 3, "2026-08-22"),
+        call("user", "habits", "btok", 1, "2026-08-23"),
+    ]
+
+
+@patch("habits.beeminder_post_datapoint")
+@patch("habits.notion_query")
+@patch("habits.current_day")
+def test_main_skips_today_when_its_rows_do_not_exist_yet(
+    mock_day, mock_query, mock_post, monkeypatch
+):
+    # Notion creates the day's rows some time after midnight; an early run must
+    # still sync yesterday and must not fail
+    set_env(monkeypatch)
+    mock_day.return_value = "2026-08-23"
+    mock_query.side_effect = notion_rows_by_day({"2026-08-22": [row("Complete")]})
+
+    main()
+
+    assert mock_post.call_args_list == [call("user", "habits", "btok", 1, "2026-08-22")]
+
+
+@patch("habits.beeminder_post_datapoint")
+@patch("habits.notion_query")
+@patch("habits.current_day")
+def test_main_refuses_to_post_when_yesterday_has_no_rows(
     mock_day, mock_query, mock_post, monkeypatch
 ):
     # A revoked NOTION_TOKEN returns 200 with zero rows; posting that 0 would derail
     # the goal, so the run must fail loudly instead
-    monkeypatch.setenv("NOTION_TOKEN", "revoked")
-    monkeypatch.setenv("NOTION_DATABASE_ID", "db123")
-    monkeypatch.setenv("BEEMINDER_AUTH_TOKEN", "btok")
-    monkeypatch.setenv("BEEMINDER_USERNAME", "user")
+    set_env(monkeypatch)
     mock_day.return_value = "2026-08-23"
-    mock_query.return_value = {"results": [], "has_more": False}
+    mock_query.side_effect = notion_rows_by_day({})
 
-    with pytest.raises(SystemExit, match="refusing to post 0"):
+    with pytest.raises(SystemExit, match="no habit rows due 2026-08-22"):
         main()
 
     assert mock_post.call_count == 0
@@ -107,19 +146,15 @@ def test_main_refuses_to_post_when_no_rows_are_due(
 def test_main_posts_zero_when_rows_are_due_but_none_complete(
     mock_day, mock_query, mock_post, monkeypatch
 ):
-    monkeypatch.setenv("NOTION_TOKEN", "ntok")
-    monkeypatch.setenv("NOTION_DATABASE_ID", "db123")
-    monkeypatch.setenv("BEEMINDER_AUTH_TOKEN", "btok")
-    monkeypatch.setenv("BEEMINDER_USERNAME", "user")
+    set_env(monkeypatch)
     mock_day.return_value = "2026-08-23"
-    mock_query.return_value = {
-        "results": [row("To-do"), row("Missed")],
-        "has_more": False,
-    }
+    mock_query.side_effect = notion_rows_by_day(
+        {"2026-08-22": [row("To-do"), row("Missed")]}
+    )
 
     main()
 
-    assert mock_post.call_args_list == [call("user", "habits", "btok", 0, "2026-08-23")]
+    assert mock_post.call_args_list == [call("user", "habits", "btok", 0, "2026-08-22")]
 
 
 @patch("habits.beeminder_post_datapoint")
@@ -128,16 +163,13 @@ def test_main_posts_zero_when_rows_are_due_but_none_complete(
 def test_main_honours_the_habits_goal_override(
     mock_day, mock_query, mock_post, monkeypatch
 ):
-    monkeypatch.setenv("NOTION_TOKEN", "ntok")
-    monkeypatch.setenv("NOTION_DATABASE_ID", "db123")
-    monkeypatch.setenv("BEEMINDER_AUTH_TOKEN", "btok")
-    monkeypatch.setenv("BEEMINDER_USERNAME", "user")
+    set_env(monkeypatch)
     monkeypatch.setenv("BEEMINDER_HABITS_GOAL", "habits2")
     mock_day.return_value = "2026-08-23"
-    mock_query.return_value = {"results": [row("Complete")], "has_more": False}
+    mock_query.side_effect = notion_rows_by_day({"2026-08-22": [row("Complete")]})
 
     main()
 
     assert mock_post.call_args_list == [
-        call("user", "habits2", "btok", 1, "2026-08-23")
+        call("user", "habits2", "btok", 1, "2026-08-22")
     ]

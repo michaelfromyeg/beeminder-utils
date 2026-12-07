@@ -2,15 +2,17 @@ name: habits
 
 on:
   schedule:
-    - cron: "0 * * * *" # hourly; guarantees a run near midnight PT year-round (DST-proof). Idempotent via requestid, so re-runs overwrite the day's datapoint.
+    - cron: "23 * * * *" # hourly, off the busy top of the hour. GitHub still drops
+      # most runs, so habits.py re-syncs yesterday on every run; requestid makes reposts
+      # overwrite rather than duplicate.
   workflow_dispatch: # manual trigger
 
 jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
       - run: uv run habits.py
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}

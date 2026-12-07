@@ -8,7 +8,7 @@ import os
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 NOTION_API = "https://api.notion.com/v1"
@@ -51,6 +51,10 @@ def notion_query(database_id, token, filter_body):
 
 def current_day(tz_name):
     return datetime.now(ZoneInfo(tz_name)).date().isoformat()
+
+
+def previous_day(day):
+    return (datetime.fromisoformat(day).date() - timedelta(days=1)).isoformat()
 
 
 def fetch_rows_due(database_id, token, day):
@@ -101,25 +105,33 @@ def main():
     bm_goal = os.environ.get("BEEMINDER_HABITS_GOAL", "habits")
 
     today = current_day(os.environ.get("TZ_NAME", "America/Los_Angeles"))
+    yesterday = previous_day(today)
 
-    print(f"querying notion for {today}...")
-    rows = fetch_rows_due(notion_db, notion_token, today)
+    # GitHub drops most scheduled runs (an "hourly" cron fires 1-3 times a day), so
+    # the day's last run can land mid-afternoon. Re-syncing yesterday on every run
+    # picks up evening completions; requestid makes the repost an overwrite.
+    for day in (yesterday, today):
+        print(f"querying notion for {day}...")
+        rows = fetch_rows_due(notion_db, notion_token, day)
 
-    # A revoked or wrong NOTION_TOKEN still returns 200 with zero rows, which is
-    # indistinguishable from a real 0 once it reaches Beeminder — that is how this
-    # sync posted 0 every hour for months without ever failing a workflow run. The
-    # tracker always has rows due, so no rows means broken access, not a zero day.
-    if not rows:
-        raise SystemExit(
-            f"no habit rows due {today}; refusing to post 0. "
-            "check NOTION_TOKEN's access to the database."
-        )
+        # A revoked or wrong NOTION_TOKEN still returns 200 with zero rows, which is
+        # indistinguishable from a real 0 once it reaches Beeminder: that is how this
+        # sync posted 0 every hour for months without failing a run. Yesterday's rows
+        # always exist, so none there means broken access. Today's rows are created
+        # some time after midnight, so none yet just means it is early.
+        if not rows:
+            if day == yesterday:
+                raise SystemExit(
+                    f"no habit rows due {day}; refusing to post 0. "
+                    "check NOTION_TOKEN's access to the database."
+                )
+            print(f"no habit rows due {day} yet; skipping.")
+            continue
 
-    count = count_complete(rows)
-    print(f"{today}: {count}/{len(rows)} habits completed.")
-
-    beeminder_post_datapoint(bm_username, bm_goal, bm_token, count, today)
-    print(f"posted {count} to beeminder/{bm_goal}.")
+        count = count_complete(rows)
+        print(f"{day}: {count}/{len(rows)} habits completed.")
+        beeminder_post_datapoint(bm_username, bm_goal, bm_token, count, day)
+        print(f"posted {count} for {day} to beeminder/{bm_goal}.")
 
 
 if __name__ == "__main__":
