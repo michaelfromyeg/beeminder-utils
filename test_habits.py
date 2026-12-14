@@ -1,8 +1,12 @@
+import json
+import threading
+import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import call, patch
 
 import pytest
 
-from habits import count_complete, fetch_rows_due, main, previous_day
+from habits import count_complete, fetch_rows_due, main, notion_query, previous_day
 
 
 def row(status):
@@ -26,15 +30,64 @@ def test_count_complete_ignores_empty_status():
     assert count_complete(rows) == 1
 
 
+@pytest.fixture
+def notion_server(monkeypatch):
+    """A local stand-in for Notion that only knows the data source `ds123`, and
+    rejects anything else the way Notion rejects a multi-source database."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            found = (
+                self.path == "/v1/data_sources/ds123/query"
+                and self.headers["Notion-Version"] == "2025-09-03"
+            )
+            body = (
+                {"results": [row("Complete")], "has_more": False}
+                if found
+                else {"code": "validation_error", "message": "multiple data sources"}
+            )
+            self.send_response(200 if found else 400)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def log_message(self, format, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(
+        "habits.NOTION_API", f"http://127.0.0.1:{server.server_port}/v1"
+    )
+    yield
+    server.shutdown()
+    server.server_close()
+
+
+def test_notion_query_reads_a_data_source(notion_server):
+    result = notion_query("ds123", "tok", {})
+    assert result == {"results": [row("Complete")], "has_more": False}
+
+
+def test_rejected_request_prints_the_api_error_body(notion_server, capsys):
+    # HTTPError alone reads "400 Bad Request", which hid why this sync broke
+    with pytest.raises(urllib.error.HTTPError):
+        notion_query("unknown", "tok", {})
+
+    assert capsys.readouterr().out == (
+        'HTTP 400: {"code": "validation_error", "message": "multiple data sources"}\n'
+    )
+
+
 @patch("habits.notion_query")
 def test_fetch_rows_due_filters_on_the_given_day(mock_query):
     mock_query.return_value = {"results": [row("Complete")], "has_more": False}
 
-    fetch_rows_due("db123", "tok", "2026-08-23")
+    fetch_rows_due("ds123", "tok", "2026-08-23")
 
     assert mock_query.call_args_list == [
         call(
-            "db123",
+            "ds123",
             "tok",
             {"filter": {"property": "Due", "date": {"equals": "2026-08-23"}}},
         )
@@ -48,11 +101,11 @@ def test_fetch_rows_due_follows_pagination(mock_query):
         {"results": [row("To-do"), row("Complete")], "has_more": False},
     ]
 
-    rows = fetch_rows_due("db123", "tok", "2026-08-23")
+    rows = fetch_rows_due("ds123", "tok", "2026-08-23")
 
     assert len(rows) == 3
     assert mock_query.call_args_list[1] == call(
-        "db123",
+        "ds123",
         "tok",
         {
             "filter": {"property": "Due", "date": {"equals": "2026-08-23"}},
@@ -64,7 +117,7 @@ def test_fetch_rows_due_follows_pagination(mock_query):
 def notion_rows_by_day(rows_by_day):
     """A notion_query stand-in that answers each Due-date query from a dict."""
 
-    def query(database_id, token, body):
+    def query(data_source_id, token, body):
         day = body["filter"]["date"]["equals"]
         return {"results": rows_by_day.get(day, []), "has_more": False}
 
@@ -73,7 +126,7 @@ def notion_rows_by_day(rows_by_day):
 
 def set_env(monkeypatch):
     monkeypatch.setenv("NOTION_TOKEN", "ntok")
-    monkeypatch.setenv("NOTION_DATABASE_ID", "db123")
+    monkeypatch.setenv("NOTION_DATA_SOURCE_ID", "ds123")
     monkeypatch.setenv("BEEMINDER_AUTH_TOKEN", "btok")
     monkeypatch.setenv("BEEMINDER_USERNAME", "user")
 

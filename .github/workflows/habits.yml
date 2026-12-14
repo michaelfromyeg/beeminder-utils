@@ -16,7 +16,9 @@ jobs:
       - run: uv run habits.py
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
-          NOTION_DATABASE_ID: "1a1c4188fa0e807387d5c70865d1172b"
+          # the "Habit Tracker" data source inside the Habits database (Notion: Manage data
+          # sources > Copy data source ID), not the database ID from the page URL
+          NOTION_DATA_SOURCE_ID: "1a1c4188-fa0e-80d8-bd61-000b003004c4"
           BEEMINDER_AUTH_TOKEN: ${{ secrets.BEEMINDER_AUTH_TOKEN }}
           BEEMINDER_USERNAME: ${{ secrets.BEEMINDER_USERNAME }}
           BEEMINDER_HABITS_GOAL: "habits"
