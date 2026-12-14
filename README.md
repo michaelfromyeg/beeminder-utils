@@ -31,7 +31,7 @@ An [MCP](https://modelcontextprotocol.io/) server (`mcp_server.py`) that exposes
    - `NOTION_TOKEN` - from https://www.notion.so/my-integrations (for habits sync)
 2. Configure in `.github/workflows/`:
    - `autoratchet.yml` - set `BEEMINDER_GOALS` and `MAX_BUFFER_DAYS`
-   - `habits.yml` - set `NOTION_DATABASE_ID`, `BEEMINDER_HABITS_GOAL`, and `TZ_NAME`
+   - `habits.yml` - set `NOTION_DATA_SOURCE_ID`, `BEEMINDER_HABITS_GOAL`, and `TZ_NAME`
 
 `BEEMINDER_GOALS` supports per-goal buffer overrides: `"duolingo:1,lifts:3,running2:4,habits"`. Goals without a `:N` suffix use `MAX_BUFFER_DAYS` as the default. Use higher buffer for weekly goals so they keep scheduling flexibility (e.g., 3 days for 3x/week, 4 days for 2x/week).
 

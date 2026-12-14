@@ -24,9 +24,11 @@ def request_with_retry(req):
             with urllib.request.urlopen(req) as resp:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as e:
-            if e.code < 500 and e.code != 429:
-                raise
-            if attempt == MAX_RETRIES - 1:
+            retryable = e.code >= 500 or e.code == 429
+            if not retryable or attempt == MAX_RETRIES - 1:
+                # HTTPError's own message omits the body, which is where Notion and
+                # Beeminder say what was actually wrong
+                print(f"HTTP {e.code}: {e.read().decode(errors='replace')}")
                 raise
             wait = RETRY_BACKOFF ** (attempt + 1)
             print(f"  retrying in {wait}s (HTTP {e.code})...")
@@ -39,12 +41,13 @@ def request_with_retry(req):
             time.sleep(wait)
 
 
-def notion_query(database_id, token, filter_body):
-    url = f"{NOTION_API}/databases/{database_id}/query"
+def notion_query(data_source_id, token, filter_body):
+    url = f"{NOTION_API}/data_sources/{data_source_id}/query"
     body = json.dumps(filter_body).encode()
     req = urllib.request.Request(url, data=body, method="POST")
     req.add_header("Authorization", f"Bearer {token}")
-    req.add_header("Notion-Version", "2022-06-28")
+    # Pinned: from 2026-12-01, query results omit every property but the title
+    req.add_header("Notion-Version", "2025-09-03")
     req.add_header("Content-Type", "application/json")
     return request_with_retry(req)
 
@@ -57,7 +60,7 @@ def previous_day(day):
     return (datetime.fromisoformat(day).date() - timedelta(days=1)).isoformat()
 
 
-def fetch_rows_due(database_id, token, day):
+def fetch_rows_due(data_source_id, token, day):
     """Every habit row due on `day`, following Notion's pagination."""
     rows = []
     cursor = None
@@ -65,7 +68,7 @@ def fetch_rows_due(database_id, token, day):
         body = {"filter": {"property": "Due", "date": {"equals": day}}}
         if cursor:
             body["start_cursor"] = cursor
-        result = notion_query(database_id, token, body)
+        result = notion_query(data_source_id, token, body)
         rows.extend(result["results"])
         if not result.get("has_more"):
             return rows
@@ -99,7 +102,7 @@ def beeminder_post_datapoint(username, goal, token, value, daystamp):
 
 def main():
     notion_token = os.environ["NOTION_TOKEN"]
-    notion_db = os.environ["NOTION_DATABASE_ID"]
+    notion_data_source = os.environ["NOTION_DATA_SOURCE_ID"]
     bm_token = os.environ["BEEMINDER_AUTH_TOKEN"]
     bm_username = os.environ["BEEMINDER_USERNAME"]
     bm_goal = os.environ.get("BEEMINDER_HABITS_GOAL", "habits")
@@ -112,7 +115,7 @@ def main():
     # picks up evening completions; requestid makes the repost an overwrite.
     for day in (yesterday, today):
         print(f"querying notion for {day}...")
-        rows = fetch_rows_due(notion_db, notion_token, day)
+        rows = fetch_rows_due(notion_data_source, notion_token, day)
 
         # A revoked or wrong NOTION_TOKEN still returns 200 with zero rows, which is
         # indistinguishable from a real 0 once it reaches Beeminder: that is how this
@@ -123,7 +126,7 @@ def main():
             if day == yesterday:
                 raise SystemExit(
                     f"no habit rows due {day}; refusing to post 0. "
-                    "check NOTION_TOKEN's access to the database."
+                    "check NOTION_TOKEN's access to the data source."
                 )
             print(f"no habit rows due {day} yet; skipping.")
             continue
