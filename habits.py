@@ -24,9 +24,11 @@ def request_with_retry(req):
             with urllib.request.urlopen(req) as resp:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as e:
-            if e.code < 500 and e.code != 429:
-                raise
-            if attempt == MAX_RETRIES - 1:
+            retryable = e.code >= 500 or e.code == 429
+            if not retryable or attempt == MAX_RETRIES - 1:
+                # HTTPError's own message omits the body, which is where Notion and
+                # Beeminder say what was actually wrong
+                print(f"HTTP {e.code}: {e.read().decode(errors='replace')}")
                 raise
             wait = RETRY_BACKOFF ** (attempt + 1)
             print(f"  retrying in {wait}s (HTTP {e.code})...")
