@@ -96,7 +96,12 @@ def create_datapoint(
 
 @mcp.tool()
 def ratchet_goal(goal_slug: str, max_safe_days: int = 1) -> str:
-    """Ratchet a goal to reduce safety buffer to the given number of days."""
+    """Cut a goal's safety buffer down to max_safe_days, making the goal harder.
+
+    Can't be undone within Beeminder's 7-day akrasia horizon. max_safe_days is how
+    many days the user can do nothing without derailing: 1 leaves one free day, 0
+    means the goal is due today and derails (charging the pledge) if missed.
+    """
     data = {"auth_token": TOKEN, "newsafety": max_safe_days}
     if max_safe_days == 0:
         data["beemergency"] = True
